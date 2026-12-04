@@ -31,6 +31,9 @@ type Account struct {
 	UID          string `json:"uid"`
 	UserName     string `json:"user_name"`
 	DefaultModel string `json:"default_model"`
+	// Remark 用户自定义备注（WebUI 行内编辑，如手机号；自由文本，无格式校验）。
+	// 持久化在 data/state.json，与 disabled/reason 同机制，不写入 auths/ 凭证文件。
+	Remark string `json:"remark"`
 
 	Auth   *auth.Auth       `json:"-"`
 	Client *upstream.Client `json:"-"`
@@ -229,6 +232,38 @@ func (p *Pool) Stats() (total, healthy, disabled, cooling int, credits int64) {
 	}
 	credits = int64(healthy) // 面板「积分合计」位复用为健康数
 	return
+}
+
+// SetRemark 设置账号备注（WebUI 行内编辑保存）。返回 false 表示账号不存在。
+// 长度校验（≤64 rune）由调用方 server 层做，池层只管存取与持久化。
+func (p *Pool) SetRemark(name, remark string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, a := range p.accounts {
+		if a.Name == name || a.UID == name {
+			a.mu.Lock()
+			a.Remark = remark
+			a.mu.Unlock()
+			p.saveState()
+			return true
+		}
+	}
+	return false
+}
+
+// Remark 返回账号备注（WebUI 专用；不进 List() 快照，避免备注内容经 /status 泄露）。
+func (p *Pool) Remark(name string) (string, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, a := range p.accounts {
+		if a.Name == name || a.UID == name {
+			a.mu.Lock()
+			r := a.Remark
+			a.mu.Unlock()
+			return r, true
+		}
+	}
+	return "", false
 }
 
 // Enable 解禁账号。
@@ -917,6 +952,7 @@ func (p *Pool) loadState() {
 		Disabled  bool      `json:"disabled"`
 		Reason    string    `json:"reason"`
 		LastErr   string    `json:"last_error"`
+		Remark    string    `json:"remark"`
 	}
 	if json.Unmarshal(raw, &data) != nil {
 		return
@@ -930,6 +966,7 @@ func (p *Pool) loadState() {
 				a.disabled = s.Disabled
 				a.disabledReason = s.Reason
 				a.lastErr = s.LastErr
+				a.Remark = s.Remark
 				a.mu.Unlock()
 			}
 		}
@@ -947,6 +984,7 @@ func (p *Pool) saveState() {
 		Disabled  bool      `json:"disabled"`
 		Reason    string    `json:"reason"`
 		LastErr   string    `json:"last_error"`
+		Remark    string    `json:"remark"`
 	}
 	out := make([]entry, 0, len(p.accounts))
 	for _, a := range p.accounts {
@@ -958,6 +996,7 @@ func (p *Pool) saveState() {
 			Disabled:  a.disabled,
 			Reason:    a.disabledReason,
 			LastErr:   a.lastErr,
+			Remark:    a.Remark,
 		})
 		a.mu.Unlock()
 	}

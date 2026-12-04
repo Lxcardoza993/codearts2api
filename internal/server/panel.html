@@ -316,6 +316,7 @@ function render(data){
         <td>
           <div><strong>${escapeHtml(a.nickname || "未命名")}</strong></div>
           <div class="mono muted" title="${escapeHtml(a.uid||"")}">${escapeHtml(shortUID(a.uid))}</div>
+          <div class="remark-cell" data-uid="${escapeAttr(a.uid)}" title="点击编辑备注（如手机号，仅本控制台可见）"></div>
         </td>
         <td><div class="${a.checkin && !a.checkin.ok ? 'muted' : ''}">${escapeHtml(a.checkin?.message || "尚未查询")}</div><div class="muted" style="font-size:11px">${a.checkin ? escapeHtml(fmtTime(a.checkin.checked_at)) : ""}</div></td>
         <td>${statusBadge(a)}${a.err_count?` <span class="badge info">err ${a.err_count}</span>`:""}</td>
@@ -330,6 +331,11 @@ function render(data){
         </div></td>
       </tr>`;
     }).join("");
+    // 备注用 textContent 逐个填入（用户输入，绝不经 innerHTML 渲染，防 XSS）。
+    for (const a of accounts){
+      const cell = body.querySelector(`.remark-cell[data-uid="${CSS.escape(a.uid||"")}"]`);
+      if (cell) cell.textContent = a.remark || "";
+    }
   }
 
   const models = data.models || [];
@@ -419,6 +425,58 @@ $("acctBody").addEventListener("click", async (e) => {
   } finally {
     btn.disabled = false;
   }
+});
+
+/* ---------- 账号备注（行内编辑） ---------- */
+.remark-cell{margin-top:3px;font-size:12px;color:var(--muted);cursor:pointer;border-radius:6px;padding:1px 6px 1px 0;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.remark-cell:hover{background:rgba(255,255,255,.7);outline:1px dashed var(--line);outline-offset:2px}
+.remark-cell:empty::before{content:"＋ 备注";opacity:.55;font-size:11px}
+.remark-input{font:inherit;font-size:12px;color:var(--text);border:1px solid var(--accent);border-radius:6px;padding:2px 6px;width:220px;outline:none;background:#fff}
+
+/* ---------- 账号备注：行内编辑 ---------- */
+// 点击备注单元格 → 换成 input；失焦/回车保存，Esc 取消；保存失败回滚原值。
+$("acctBody").addEventListener("click", (e) => {
+  const cell = e.target.closest(".remark-cell");
+  if (!cell || cell.querySelector("input")) return;
+  const uid = cell.dataset.uid;
+  const original = cell.textContent;
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "remark-input";
+  input.value = original;
+  input.maxLength = 64;
+  input.placeholder = "备注（如手机号，仅控制台可见）";
+  input.title = "回车保存 · Esc 取消 · 最多 64 字符";
+  cell.textContent = "";
+  cell.appendChild(input);
+  input.focus();
+  input.select();
+
+  let done = false;
+  const restore = () => {
+    done = true;
+    cell.textContent = original;
+  };
+  const save = async () => {
+    if (done) return;
+    done = true;
+    const val = input.value.trim();
+    if (val === original) { cell.textContent = original; return; }
+    cell.textContent = val; // 乐观更新
+    try {
+      const data = await api("/admin/api/accounts/remark", {method:"POST", body: JSON.stringify({uid, remark: val})});
+      if (!data.ok) throw new Error(data.message || "保存失败");
+      toast("备注已保存");
+    } catch (err) {
+      cell.textContent = original; // 失败回滚
+      toast("备注保存失败: " + err.message, false);
+    }
+  };
+  input.addEventListener("blur", save);
+  input.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") { ev.preventDefault(); input.blur(); }
+    else if (ev.key === "Escape") { ev.preventDefault(); restore(); input.blur(); }
+  });
 });
 
 /* ---------- OAuth 授权登录 ---------- */
