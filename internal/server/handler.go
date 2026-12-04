@@ -75,9 +75,11 @@ var staticModels = []staticModel{
 	{ID: "GLM-5.2", ContextWindow: 202752},
 	{ID: "glm-5.2-sft-harmony", ContextWindow: 131072},
 	{ID: "Qwen3-VL-235B", ContextWindow: 131072},
-	// 限时福利（需领取；领取后实测可用，聊天自动带 maas_type: benefit）
-	{ID: "deepseek-v4-flash-0731", ContextWindow: 1048576, Benefit: true},
-	{ID: "deepseek-v4-pro-0813", ContextWindow: 1048576, Benefit: true},
+	// 限时福利（需领取；领取后实测可用，聊天自动带 maas_type: benefit）。
+	//
+	// deepseek-v4-flash-0731 / deepseek-v4-pro-0813 已从列表移除（2026-12-01）：
+	// 4 个账号逐个实测全部 TM.000010051「您当前无权调用该模型」，福利网关也
+	// 不再提供，留着只会让客户端以为可用、调一次错一次。真要回归，加回来即可。
 	{ID: "glm-5.3-flash", ContextWindow: 1048576, Benefit: true},
 }
 
@@ -170,6 +172,7 @@ func NewHandler(cfg Config) *Handler {
 	h.mux.HandleFunc("POST /admin/api/accounts/enable", h.withAuth(h.adminEnable))
 	h.mux.HandleFunc("POST /admin/api/accounts/disable", h.withAuth(h.adminDisable))
 	h.mux.HandleFunc("POST /admin/api/accounts/clear-cooldown", h.withAuth(h.adminClearCooldown))
+	h.mux.HandleFunc("POST /admin/api/accounts/remark", h.withAuth(h.adminSetRemark))
 	h.mux.HandleFunc("POST /admin/api/oauth/start", h.withAuth(h.adminOAuthStart))
 	h.mux.HandleFunc("POST /admin/api/oauth/poll", h.withAuth(h.adminOAuthPoll))
 	h.mux.HandleFunc("POST /admin/api/oauth/import-callback", h.withAuth(h.adminOAuthImportCallback))
@@ -1141,6 +1144,13 @@ func (h *Handler) handleUpstreamError(acct *pool.Account, model string, err erro
 		switch {
 		case ae.Status == 401 || ae.Code == 401:
 			h.cfg.Pool.Disable(acct.Name, "401 "+ae.Message)
+		case isGatewayTransientMessage(ae.Message):
+			// 华为平台侧抖动（APIG.0101.404「接口不存在/未发布」、CloudWAF 风控页）：
+			// 与账号无关，每次轮转都会拿到同样的 502。若按 `Status >= 500` 冷却，
+			// 整池账号会在几秒内依次被判死，之后所有模型 503 长达 10 分钟
+			// （2026-11-30 23:27 / 23:44 / 2026-12-01 00:19 / 00:33 / 01:19 / 01:38
+			// 实测六波）。
+			log.Printf("upstream gateway transient account=%s msg=%s", acct.Name, truncateMsg(ae.Message, 120))
 		case ae.Status == 429:
 			h.cfg.Pool.Cooldown(acct.Name, pool.CoolSoft, h.cfg.SoftCooldown, ae.Error())
 		case ae.Status == 400 && isConcurrentLimitError(ae.Message):
@@ -1196,6 +1206,12 @@ func isQueueLimitError(err *upstream.ApiError) bool {
 	return (err.Status == http.StatusBadRequest && isConcurrentLimitError(low)) ||
 		strings.Contains(low, "inferhub.modelarts.81111.429") ||
 		strings.Contains(low, "tpm limit")
+}
+
+// isGatewayTransientMessage 见 upstream.IsGatewayTransientMessage
+// （分类器放在 upstream 包，福利路由降级也要用同一个判定）。
+func isGatewayTransientMessage(msg string) bool {
+	return upstream.IsGatewayTransientMessage(msg)
 }
 
 func truncateMsg(s string, n int) string {

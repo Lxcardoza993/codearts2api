@@ -20,6 +20,17 @@ func (h *Handler) adminOverview(w http.ResponseWriter, r *http.Request) {
 	for _, m := range models {
 		ids = append(ids, map[string]any{"id": m["id"]})
 	}
+	accounts := h.cfg.Pool.List()
+	// 备注仅出现在 admin 概览（Bearer 鉴权后），绝不进 /status 等对外接口。
+	for _, acc := range accounts {
+		uid, _ := acc["uid"].(string)
+		if uid == "" {
+			continue
+		}
+		if remark, ok := h.cfg.Pool.Remark(uid); ok {
+			acc["remark"] = remark
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"service": "codearts2api",
 		"region":  "cn",
@@ -30,7 +41,7 @@ func (h *Handler) adminOverview(w http.ResponseWriter, r *http.Request) {
 			"cooling":  cooling,
 			"credits":  credits,
 		},
-		"accounts": h.cfg.Pool.List(),
+		"accounts": accounts,
 		"models":   ids,
 		"schedule": map[string]any{
 			"watch": h.cfg.WatchInfo,
@@ -215,6 +226,46 @@ func (h *Handler) adminDisable(w http.ResponseWriter, r *http.Request) {
 	}
 	h.cfg.Pool.Disable(body.UID, reason)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "已禁用 " + body.UID})
+}
+
+// maxRemarkLen 备注长度上限（rune 数）。备注是用户输入的自由文本（记手机号等），
+// 限长防止 state.json 被塞爆；内容原样保存，转义由前端负责。
+const maxRemarkLen = 64
+
+type remarkBody struct {
+	UID    string `json:"uid"`
+	Remark string `json:"remark"`
+}
+
+// adminSetRemark 设置账号备注（WebUI 行内编辑，记手机号等自由文本，无格式校验）。
+func (h *Handler) adminSetRemark(w http.ResponseWriter, r *http.Request) {
+	var b remarkBody
+	defer r.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "message": "read body: " + err.Error()})
+		return
+	}
+	if err := json.Unmarshal(raw, &b); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "message": "bad json: " + err.Error()})
+		return
+	}
+	if b.UID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "message": "uid required"})
+		return
+	}
+	if len([]rune(b.Remark)) > maxRemarkLen {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"ok":      false,
+			"message": "备注过长（最多 64 字符）",
+		})
+		return
+	}
+	if !h.cfg.Pool.SetRemark(b.UID, b.Remark) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "message": "account not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "备注已保存", "remark": b.Remark})
 }
 
 func (h *Handler) adminClearCooldown(w http.ResponseWriter, r *http.Request) {

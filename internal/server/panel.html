@@ -103,6 +103,11 @@ input{font:inherit}
 .spin{display:inline-block;width:12px;height:12px;border:2px solid color-mix(in srgb,var(--accent) 30%,transparent);border-top-color:var(--accent);border-radius:50%;animation:sp .8s linear infinite;vertical-align:-1px;margin-right:6px}
 @keyframes sp{to{transform:rotate(360deg)}}
 .status-line{min-height:20px;font-size:13px}
+/* 账号备注单元格（行内编辑） */
+.remark-cell{margin-top:3px;font-size:12px;color:var(--muted);cursor:pointer;border-radius:6px;padding:1px 6px 1px 0;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.remark-cell:hover{background:rgba(255,255,255,.7);outline:1px dashed var(--line);outline-offset:2px}
+.remark-cell:empty::before{content:"＋ 备注";opacity:.55;font-size:11px}
+.remark-input{font:inherit;font-size:12px;color:var(--text);border:1px solid var(--accent);border-radius:6px;padding:2px 6px;width:220px;outline:none;background:#fff}
 @media (prefers-reduced-motion:reduce){
   *{animation:none!important;transition:none!important}
   .btn:hover{transform:none}
@@ -208,10 +213,10 @@ input{font:inherit}
     </div>
     <div class="modal-b">
       <div class="steps">
-        <div><b>1.</b> 点击下方按钮在浏览器打开授权页</div>
-        <div><b>2.</b> 使用目标账号完成登录 / 授权</div>
-        <div><b>3.</b> 若浏览器停在 127.0.0.1，把地址栏中的完整回调地址粘贴到下方</div>
-        <div><b>4.</b> 回到本页，等待自动检测或点「我已授权」</div>
+        <div><b>1.</b> 点「复制链接」，粘贴到<b>无痕窗口</b>（Ctrl+Shift+N）打开——多账号务必用无痕，普通窗口会静默复用上个账号</div>
+        <div><b>2.</b> 在无痕窗口用目标账号登录华为并授权</div>
+        <div><b>3.</b> 完成后回调自动返回本服务，无需粘贴，本页自动检测到「登录成功」</div>
+        <div><b>4.</b> 若无痕窗口停在 127.0.0.1 但未提示成功，把地址栏完整 URL 粘贴到下方中转</div>
       </div>
       <div>
         <div class="muted" style="font-size:12px;margin-bottom:6px">授权链接</div>
@@ -316,6 +321,7 @@ function render(data){
         <td>
           <div><strong>${escapeHtml(a.nickname || "未命名")}</strong></div>
           <div class="mono muted" title="${escapeHtml(a.uid||"")}">${escapeHtml(shortUID(a.uid))}</div>
+          <div class="remark-cell" data-uid="${escapeAttr(a.uid)}" title="点击编辑备注（如手机号，仅本控制台可见）"></div>
         </td>
         <td><div class="${a.checkin && !a.checkin.ok ? 'muted' : ''}">${escapeHtml(a.checkin?.message || "尚未查询")}</div><div class="muted" style="font-size:11px">${a.checkin ? escapeHtml(fmtTime(a.checkin.checked_at)) : ""}</div></td>
         <td>${statusBadge(a)}${a.err_count?` <span class="badge info">err ${a.err_count}</span>`:""}</td>
@@ -330,6 +336,11 @@ function render(data){
         </div></td>
       </tr>`;
     }).join("");
+    // 备注用 textContent 逐个填入（用户输入，绝不经 innerHTML 渲染，防 XSS）。
+    for (const a of accounts){
+      const cell = body.querySelector(`.remark-cell[data-uid="${CSS.escape(a.uid||"")}"]`);
+      if (cell) cell.textContent = a.remark || "";
+    }
   }
 
   const models = data.models || [];
@@ -421,6 +432,54 @@ $("acctBody").addEventListener("click", async (e) => {
   }
 });
 
+/* ---------- 账号备注（行内编辑） ---------- */
+
+/* ---------- 账号备注：行内编辑 ---------- */
+// 点击备注单元格 → 换成 input；失焦/回车保存，Esc 取消；保存失败回滚原值。
+$("acctBody").addEventListener("click", (e) => {
+  const cell = e.target.closest(".remark-cell");
+  if (!cell || cell.querySelector("input")) return;
+  const uid = cell.dataset.uid;
+  const original = cell.textContent;
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "remark-input";
+  input.value = original;
+  input.maxLength = 64;
+  input.placeholder = "备注（如手机号，仅控制台可见）";
+  input.title = "回车保存 · Esc 取消 · 最多 64 字符";
+  cell.textContent = "";
+  cell.appendChild(input);
+  input.focus();
+  input.select();
+
+  let done = false;
+  const restore = () => {
+    done = true;
+    cell.textContent = original;
+  };
+  const save = async () => {
+    if (done) return;
+    done = true;
+    const val = input.value.trim();
+    if (val === original) { cell.textContent = original; return; }
+    cell.textContent = val; // 乐观更新
+    try {
+      const data = await api("/admin/api/accounts/remark", {method:"POST", body: JSON.stringify({uid, remark: val})});
+      if (!data.ok) throw new Error(data.message || "保存失败");
+      toast("备注已保存");
+    } catch (err) {
+      cell.textContent = original; // 失败回滚
+      toast("备注保存失败: " + err.message, false);
+    }
+  };
+  input.addEventListener("blur", save);
+  input.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") { ev.preventDefault(); input.blur(); }
+    else if (ev.key === "Escape") { ev.preventDefault(); restore(); input.blur(); }
+  });
+});
+
 /* ---------- OAuth 授权登录 ---------- */
 let oauthSessionId = "";
 let oauthTimer = null;
@@ -466,9 +525,9 @@ async function startOAuth(){
     $("oauthOpen").disabled = false;
     $("oauthImport").disabled = false;
     $("oauthPoll").disabled = false;
-    setOAuthStatus("已生成链接，请打开授权页完成登录。正在自动检测…", null);
-    // 自动打开
-    try { window.open(data.auth_url, "_blank", "noopener,noreferrer"); } catch {}
+    setOAuthStatus("已生成链接：点「复制链接」→ 无痕窗口打开 → 用目标账号授权。正在自动检测…", null);
+    // 不自动打开授权页：授权页对已登录账号静默秒过，会直接绑到当前登录的账号上。
+    // 复制到无痕窗口是唯一可控的多账号授权路径（回调自动打回 127.0.0.1:port）。
     stopOAuthPoll();
     oauthTimer = setInterval(() => pollOAuth(true), 2500);
     // 立即 poll 一次（通常还是 pending）
@@ -500,7 +559,6 @@ async function importOAuthCallback(){
     setOAuthStatus(data.message || "回调已接收，继续等待授权结果…", null);
     if (data.next_url) {
       $("oauthUrl").textContent = data.next_url;
-      try { window.open(data.next_url, "_blank", "noopener,noreferrer"); } catch {}
     }
     setTimeout(() => pollOAuth(true), 500);
   } catch (e) {
